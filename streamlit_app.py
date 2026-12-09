@@ -3,6 +3,10 @@ import pandas as pd
 import plotly.express as px
 from io import BytesIO
 from datetime import datetime
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 
 st.set_page_config(
     page_title="Warrap State | Integrated Data Observatory",
@@ -60,6 +64,66 @@ def csv_download(df, label, filename):
     st.download_button(label, df.to_csv(index=False).encode("utf-8"),
                        file_name=filename, mime="text/csv", use_container_width=True)
 
+def make_pdf_report(population, education, health, indicators=None):
+    """Create a concise PDF snapshot of the currently filtered dashboard data."""
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=38, bottomMargin=38)
+    styles = getSampleStyleSheet()
+    story = [
+        Paragraph("Warrap State Integrated Data Observatory", styles["Title"]),
+        Paragraph(f"Dashboard snapshot generated {datetime.now().strftime('%d %B %Y, %H:%M')}", styles["Normal"]),
+        Spacer(1, 12),
+        Paragraph("Population", styles["Heading2"]),
+    ]
+    rows = [["County", "Population"]] + [[str(x.County), f"{int(x.Population):,}"] for x in population.itertuples()]
+    rows.append(["TOTAL", f"{int(population["Population"].sum()):,}"])
+    table = Table(rows, repeatRows=1, colWidths=[250, 180])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#176b87")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("GRID", (0,0), (-1,-1), .4, colors.HexColor("#cbd5e1")),
+        ("BACKGROUND", (0,-1), (-1,-1), colors.HexColor("#e2e8f0")),
+        ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
+    ]))
+    story.extend([table, Spacer(1, 14), Paragraph("Education infrastructure", styles["Heading2"])])
+    erows = [["County", "Primary", "Secondary", "CEC", "TVET"]]
+    for x in education.itertuples():
+        erows.append([x.County, str(x[2]), str(x[3]), str(x[4]), str(x[5])])
+    et = Table(erows, repeatRows=1)
+    et.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#176b87")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("GRID", (0,0), (-1,-1), .4, colors.HexColor("#cbd5e1")),
+    ]))
+    story.extend([et, Spacer(1, 14), Paragraph("Primary healthcare infrastructure", styles["Heading2"])])
+    hrows = [["County", "PHCCs", "PHCUs"]] + [[x.County, str(x.PHCCs), str(x.PHCUs)] for x in health.itertuples()]
+    ht = Table(hrows, repeatRows=1)
+    ht.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#176b87")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("GRID", (0,0), (-1,-1), .4, colors.HexColor("#cbd5e1")),
+    ]))
+    story.extend([ht, Spacer(1, 14)])
+    if indicators is not None and not indicators.empty:
+        story.append(Paragraph("Uploaded indicators (session only)", styles["Heading2"]))
+        irows = [["County", "Indicator", "Value", "Unit", "Period"]]
+        for x in indicators.head(25).itertuples():
+            irows.append([str(x.County), str(x.Indicator), str(x.Value), str(x.Unit), str(x._5)])
+        it = Table(irows, repeatRows=1)
+        it.setStyle(TableStyle([
+            ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#176b87")),
+            ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+            ("GRID", (0,0), (-1,-1), .35, colors.HexColor("#cbd5e1")),
+            ("FONTSIZE", (0,0), (-1,-1), 7),
+        ]))
+        story.append(it)
+    story.extend([
+        Spacer(1, 16),
+        Paragraph("Data caution: These are descriptive working-dataset values. Confirm source documents, reporting periods, units and operational status before using them for official decisions.", styles["Italic"]),
+    ])
+    doc.build(story)
+    return buffer.getvalue()
+
 def validate_population(df):
     required = {"County", "Population"}
     if not required.issubset(df.columns):
@@ -96,7 +160,7 @@ school_total = int(edu["Primary Schools"].sum() + edu["Secondary Schools"].sum()
 facility_total = int(health["PHCCs"].sum() + health["PHCUs"].sum())
 population_total = int(pop["Population"].sum())
 
-tab_overview, tab_population, tab_education, tab_health, tab_explorer, tab_method = st.tabs([
+tab_overview, tab_population, tab_education, tab_health, tab_explorer, tab_manager, tab_method = st.tabs([
     "🏠 Overview", "👥 Population", "🎓 Education", "🏥 Healthcare", "🧭 Data explorer", "ℹ️ Methodology"
 ])
 
@@ -227,6 +291,71 @@ with tab_explorer:
                 csv_download(incoming, "⬇️ Download validated upload", "validated_population_upload.csv")
         except Exception as exc:
             st.error(f"Could not read this CSV: {exc}")
+
+
+with tab_manager:
+    st.subheader("Indicator data manager")
+    st.write("Add verified county-level indicators such as agriculture, livestock, nutrition, food security, rainfall or climate observations. This module does not invent missing statistics.")
+    st.info("Uploads are temporary for this browser session. For permanent multi-user publishing, connect a secure database and establish an authorised review workflow.")
+    template = pd.DataFrame(columns=["County", "Indicator", "Value", "Unit", "Reporting Period", "Source", "Source URL"])
+    st.download_button("⬇️ Download indicator CSV template", template.to_csv(index=False).encode("utf-8"),
+                       file_name="warrap_indicator_data_template.csv", mime="text/csv")
+    st.markdown("**Required columns:** County, Indicator, Value, Unit, Reporting Period, Source, Source URL")
+    indicator_file = st.file_uploader("Upload verified indicator CSV", type=["csv"], key="indicator_upload")
+    if indicator_file is not None:
+        try:
+            raw = pd.read_csv(indicator_file)
+            required = ["County", "Indicator", "Value", "Unit", "Reporting Period", "Source", "Source URL"]
+            missing = [c for c in required if c not in raw.columns]
+            if missing:
+                st.error("Missing required columns: " + ", ".join(missing))
+            else:
+                raw["County"] = raw["County"].astype(str).str.strip()
+                raw["Indicator"] = raw["Indicator"].astype(str).str.strip()
+                raw["Value"] = pd.to_numeric(raw["Value"], errors="coerce")
+                valid = raw[
+                    raw["County"].isin(COUNTIES)
+                    & raw["Indicator"].ne("")
+                    & raw["Value"].notna()
+                    & raw["Unit"].notna()
+                    & raw["Reporting Period"].notna()
+                    & raw["Source"].notna()
+                ].copy()
+                rejected = len(raw) - len(valid)
+                if valid.empty:
+                    st.error("No valid rows found. Check county names, numeric values and required metadata.")
+                else:
+                    st.success(f"Validated {len(valid)} rows. {rejected} row(s) were excluded.")
+                    st.caption("Every published indicator should have a traceable source, unit and reporting period.")
+                    county_filter = st.multiselect("Filter uploaded data by county", COUNTIES, default=selected_counties, key="indicator_counties")
+                    view = valid[valid["County"].isin(county_filter)]
+                    indicator_options = sorted(view["Indicator"].unique().tolist())
+                    if indicator_options:
+                        chosen_indicator = st.selectbox("Indicator to chart", indicator_options)
+                        chart_data = view[view["Indicator"] == chosen_indicator]
+                        fig = px.bar(chart_data, x="County", y="Value", color="County", text="Value",
+                                     hover_data=["Unit", "Reporting Period", "Source"], template="plotly_white",
+                                     title=f"{chosen_indicator} by county")
+                        fig.update_layout(showlegend=False, height=420)
+                        st.plotly_chart(fig, use_container_width=True)
+                    st.dataframe(view, use_container_width=True, hide_index=True)
+                    st.download_button("⬇️ Download validated indicator data", view.to_csv(index=False).encode("utf-8"),
+                                       file_name="warrap_validated_indicators.csv", mime="text/csv")
+                    st.session_state["validated_indicators"] = valid
+                    if rejected:
+                        st.warning("Some rows were excluded because of invalid county names, missing metadata or non-numeric values.")
+        except Exception as exc:
+            st.error(f"Could not process this file: {exc}")
+    st.divider()
+    st.markdown("#### Export a PDF dashboard report")
+    st.write("Generate a PDF snapshot using the county filters currently selected in the sidebar.")
+    try:
+        report = make_pdf_report(pop, edu, health, st.session_state.get("validated_indicators"))
+        st.download_button("⬇️ Download filtered PDF report", report,
+                           file_name="warrap_state_dashboard_report.pdf", mime="application/pdf",
+                           use_container_width=True)
+    except Exception as exc:
+        st.error(f"PDF report generation is unavailable: {exc}")
 
 with tab_method:
     st.subheader("Data dictionary, provenance and limitations")
