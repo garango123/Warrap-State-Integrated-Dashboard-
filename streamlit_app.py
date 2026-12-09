@@ -107,8 +107,8 @@ def make_pdf_report(population, education, health, indicators=None):
     if indicators is not None and not indicators.empty:
         story.append(Paragraph("Uploaded indicators (session only)", styles["Heading2"]))
         irows = [["County", "Indicator", "Value", "Unit", "Period"]]
-        for x in indicators.head(25).itertuples():
-            irows.append([str(x.County), str(x.Indicator), str(x.Value), str(x.Unit), str(x._5)])
+        for _, x in indicators.head(25).iterrows():
+            irows.append([str(x["County"]), str(x["Indicator"]), str(x["Value"]), str(x["Unit"]), str(x["Reporting Period"])])
         it = Table(irows, repeatRows=1)
         it.setStyle(TableStyle([
             ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#176b87")),
