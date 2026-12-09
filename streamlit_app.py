@@ -1,942 +1,260 @@
 import streamlit as st
-import sqlite3
-import hashlib
-import secrets
-import hmac
-import re
-import ast
-from pathlib import Path
-from datetime import datetime
+import pandas as pd
+import plotly.express as px
 from io import BytesIO
-
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.units import inch
-from reportlab.platypus import (
-    SimpleDocTemplate,
-    Paragraph,
-    Spacer,
-    Table,
-    TableStyle,
-    PageBreak,
-    LongTable
-)
-
-
-# ============================================================
-# STREAMLIT CONFIGURATION
-# ============================================================
+from datetime import datetime
 
 st.set_page_config(
-    page_title="Warrap State Integrated Analytics",
+    page_title="Warrap State | Integrated Data Observatory",
     page_icon="📊",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
 
+COUNTIES = ["Gogrial East", "Gogrial West", "Tonj East", "Tonj North", "Tonj South", "Twic"]
 
-# ============================================================
-# CUSTOM CSS
-# ============================================================
+POPULATION = pd.DataFrame({
+    "County": ["Tonj North", "Tonj East", "Tonj South", "Gogrial West", "Gogrial East", "Twic"],
+    "Population": [304899, 213429, 159623, 450174, 190113, 378433],
+})
+EDUCATION = pd.DataFrame({
+    "County": ["Gogrial West", "Twic", "Gogrial East", "Tonj North", "Tonj South", "Tonj East"],
+    "Primary Schools": [315, 288, 234, 209, 109, 131],
+    "Secondary Schools": [26, 15, 11, 9, 22, 3],
+    "CEC Centers": [1, 1, 1, 1, 1, 1],
+    "TVET Centers": [1, 1, 0, 0, 1, 0],
+})
+HEALTH = pd.DataFrame({
+    "County": ["Twic", "Tonj South", "Tonj North", "Tonj East", "Gogrial West", "Gogrial East"],
+    "PHCCs": [8, 2, 4, 2, 5, 2],
+    "PHCUs": [15, 10, 17, 11, 19, 13],
+})
+REFERRALS = pd.DataFrame({
+    "Hospital": ["Kuajok State Hospital", "Tonj Civil Hospital", "Turalei Hospital", "Marial Lou Hospital"],
+    "Town / locality": ["Kuajok Town", "Tonj Town", "Turalei Town", "Marial Lou Payam"],
+    "County": ["Gogrial West", "Tonj South", "Twic", "Tonj North"],
+    "Role described in source dataset": [
+        "Main state capital hub", "Southern zone hub",
+        "Northern border areas", "Northwestern interior",
+    ],
+})
 
 st.markdown("""
 <style>
-
-.main {
-    padding-top: 1rem;
-}
-
-.login-container {
-    max-width: 500px;
-    margin: auto;
-}
-
-.app-header {
-    padding: 15px;
-    border-radius: 12px;
-    background: linear-gradient(90deg, #1f4e79, #2874a6);
-    color: white;
-    text-align: center;
-    margin-bottom: 20px;
-}
-
-.info-box {
-    padding: 15px;
-    border-radius: 10px;
-    background-color: #f1f5f9;
-    margin-bottom: 15px;
-}
-
+:root { color-scheme: light; }
+.block-container {padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1500px;}
+.hero {padding: 1.5rem 1.8rem; border-radius: 18px; color: white;
+background: linear-gradient(115deg,#102a43 0%,#176b87 58%,#2a9d8f 100%); margin-bottom:1.2rem;}
+.hero h1 {color:white!important; margin:0; font-size:2.05rem;}
+.hero p {color:#e5f4f5!important; margin:.45rem 0 0 0;}
+.metric-note {font-size:.78rem;color:#64748b;}
+[data-testid="stMetric"] {background:#fff;border:1px solid #e2e8f0;padding:15px 17px;border-radius:14px;box-shadow:0 2px 8px #0f172a0a;}
+[data-testid="stTabs"] button {font-weight:600;}
 </style>
 """, unsafe_allow_html=True)
 
+def fmt(n):
+    return f"{int(n):,}"
 
-# ============================================================
-# DATABASE
-# ============================================================
+def csv_download(df, label, filename):
+    st.download_button(label, df.to_csv(index=False).encode("utf-8"),
+                       file_name=filename, mime="text/csv", use_container_width=True)
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "users.db"
-
-
-def init_database():
-    connection = sqlite3.connect(DB_PATH)
-    cursor = connection.cursor()
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-    """)
-
-    connection.commit()
-    connection.close()
-
-
-init_database()
-
-
-# ============================================================
-# PASSWORD SECURITY
-# ============================================================
-
-def hash_password(password):
-    salt = secrets.token_bytes(16)
-
-    password_hash = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt,
-        200000
-    )
-
-    return salt.hex() + "$" + password_hash.hex()
-
-
-def verify_password(password, stored_password):
-
+def validate_population(df):
+    required = {"County", "Population"}
+    if not required.issubset(df.columns):
+        return False, "CSV must contain County and Population columns."
     try:
-        salt_hex, stored_hash = stored_password.split("$")
-
-        salt = bytes.fromhex(salt_hex)
-
-        password_hash = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode("utf-8"),
-            salt,
-            200000
-        ).hex()
-
-        return hmac.compare_digest(password_hash, stored_hash)
-
+        df["Population"] = pd.to_numeric(df["Population"], errors="raise")
     except Exception:
-        return False
-
-
-# ============================================================
-# USER FUNCTIONS
-# ============================================================
-
-def username_valid(username):
-
-    return bool(
-        re.fullmatch(
-            r"[A-Za-z0-9_]{3,30}",
-            username
-        )
-    )
-
-
-def register_user(username, password):
-
-    if not username_valid(username):
-        return False, "Username must contain 3–30 letters, numbers or underscores."
-
-    if len(password) < 6:
-        return False, "Password must contain at least 6 characters."
-
-    connection = sqlite3.connect(DB_PATH)
-    cursor = connection.cursor()
-
-    try:
-
-        cursor.execute(
-            """
-            INSERT INTO users
-            (username, password, created_at)
-            VALUES (?, ?, ?)
-            """,
-            (
-                username,
-                hash_password(password),
-                datetime.now().isoformat()
-            )
-        )
-
-        connection.commit()
-
-        return True, "Account created successfully."
-
-    except sqlite3.IntegrityError:
-
-        return False, "That username already exists."
-
-    finally:
-
-        connection.close()
-
-
-def login_user(username, password):
-
-    connection = sqlite3.connect(DB_PATH)
-    cursor = connection.cursor()
-
-    cursor.execute(
-        """
-        SELECT username, password
-        FROM users
-        WHERE username = ?
-        """,
-        (username,)
-    )
-
-    result = cursor.fetchone()
-
-    connection.close()
-
-    if result is None:
-        return False
-
-    stored_username, stored_password = result
-
-    return verify_password(
-        password,
-        stored_password
-    )
-
-
-# ============================================================
-# SESSION STATE
-# ============================================================
-
-if "logged_in" not in st.session_state:
-    st.session_state.logged_in = False
-
-if "username" not in st.session_state:
-    st.session_state.username = ""
-
-
-# ============================================================
-# LOGIN / REGISTRATION SCREEN
-# ============================================================
-
-if not st.session_state.logged_in:
-
-    st.markdown(
-        """
-        <div class="app-header">
-            <h1>📊 Warrap State Integrated Analytics</h1>
-            <p>Secure Dashboard Access Portal</p>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-
-    st.markdown(
-        "<div class='login-container'>",
-        unsafe_allow_html=True
-    )
-
-    login_tab, register_tab = st.tabs(
-        ["🔐 Login", "📝 Create Account"]
-    )
-
-    # --------------------------------------------------------
-    # LOGIN
-    # --------------------------------------------------------
-
-    with login_tab:
-
-        st.subheader("Welcome Back")
-
-        with st.form("login_form"):
-
-            username = st.text_input(
-                "Username",
-                placeholder="Enter your username"
-            )
-
-            password = st.text_input(
-                "Password",
-                type="password",
-                placeholder="Enter your password"
-            )
-
-            login_button = st.form_submit_button(
-                "🔐 Login",
-                use_container_width=True
-            )
-
-        if login_button:
-
-            if login_user(username, password):
-
-                st.session_state.logged_in = True
-                st.session_state.username = username
-
-                st.success("Login successful.")
-                st.rerun()
-
-            else:
-
-                st.error(
-                    "Invalid username or password."
-                )
-
-    # --------------------------------------------------------
-    # REGISTRATION
-    # --------------------------------------------------------
-
-    with register_tab:
-
-        st.subheader("Create Your Account")
-
-        with st.form("registration_form"):
-
-            new_username = st.text_input(
-                "Choose Username",
-                placeholder="Example: garang123"
-            )
-
-            new_password = st.text_input(
-                "Create Password",
-                type="password"
-            )
-
-            confirm_password = st.text_input(
-                "Confirm Password",
-                type="password"
-            )
-
-            register_button = st.form_submit_button(
-                "📝 Create Account",
-                use_container_width=True
-            )
-
-        if register_button:
-
-            if new_password != confirm_password:
-
-                st.error("Passwords do not match.")
-
-            else:
-
-                success, message = register_user(
-                    new_username,
-                    new_password
-                )
-
-                if success:
-
-                    st.success(message)
-                    st.info(
-                        "You can now return to the Login tab."
-                    )
-
-                else:
-
-                    st.error(message)
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    st.stop()
-
-
-# ============================================================
-# LOGGED-IN SIDEBAR
-# ============================================================
+        return False, "Population values must be numeric."
+    if df["Population"].isna().any() or (df["Population"] < 0).any():
+        return False, "Population values must be non-negative and not empty."
+    return True, ""
+
+st.markdown("""
+<div class="hero">
+  <h1>Warrap State Integrated Data Observatory</h1>
+  <p>County-level indicators for population, education and primary healthcare infrastructure.</p>
+</div>
+""", unsafe_allow_html=True)
 
 with st.sidebar:
+    st.image("https://upload.wikimedia.org/wikipedia/commons/thumb/7/7a/Flag_of_South_Sudan.svg/320px-Flag_of_South_Sudan.svg.png", width=115)
+    st.title("Explore the data")
+    selected_counties = st.multiselect("Counties", COUNTIES, default=COUNTIES)
+    st.caption("Filters apply to the charts and tables across the dashboard.")
+    st.divider()
+    st.markdown("**Data status**")
+    st.info("The repository does not provide reporting years or source documents for every indicator. Treat figures as working dataset values pending official verification.")
+    st.caption(f"Dashboard refreshed: {datetime.now().strftime('%d %b %Y, %H:%M')}")
 
-    st.success(
-        f"👤 Logged in as: {st.session_state.username}"
-    )
+pop = POPULATION[POPULATION["County"].isin(selected_counties)].copy()
+edu = EDUCATION[EDUCATION["County"].isin(selected_counties)].copy()
+health = HEALTH[HEALTH["County"].isin(selected_counties)].copy()
+school_total = int(edu["Primary Schools"].sum() + edu["Secondary Schools"].sum())
+facility_total = int(health["PHCCs"].sum() + health["PHCUs"].sum())
+population_total = int(pop["Population"].sum())
 
-    st.markdown("---")
+tab_overview, tab_population, tab_education, tab_health, tab_explorer, tab_method = st.tabs([
+    "🏠 Overview", "👥 Population", "🎓 Education", "🏥 Healthcare", "🧭 Data explorer", "ℹ️ Methodology"
+])
 
-    st.markdown("### Dashboard")
+with tab_overview:
+    st.subheader("Warrap at a glance")
+    a,b,c,d = st.columns(4)
+    a.metric("Population (listed county values)", fmt(population_total), help="Sum of the six county values in the repository dataset; not a live population estimate.")
+    b.metric("Primary schools", fmt(edu["Primary Schools"].sum()))
+    c.metric("Secondary schools", fmt(edu["Secondary Schools"].sum()))
+    d.metric("PHCCs + PHCUs", fmt(facility_total))
+    st.caption("Totals change when you filter counties in the sidebar.")
+    left,right = st.columns([1.35,1])
+    with left:
+        st.markdown("#### Population distribution")
+        fig = px.bar(pop.sort_values("Population", ascending=True), x="Population", y="County",
+                     orientation="h", text="Population", color="Population",
+                     color_continuous_scale="Tealgrn", template="plotly_white")
+        fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
+        fig.update_layout(height=390, coloraxis_showscale=False, margin=dict(l=5,r=25,t=20,b=10))
+        st.plotly_chart(fig, use_container_width=True)
+    with right:
+        st.markdown("#### Education infrastructure")
+        ed_long = edu.melt(id_vars="County", value_vars=["Primary Schools","Secondary Schools"],
+                           var_name="School level", value_name="Count")
+        fig2 = px.bar(ed_long, x="School level", y="Count", color="School level",
+                      barmode="group", text="Count", template="plotly_white")
+        fig2.update_layout(height=390, showlegend=False, margin=dict(l=5,r=5,t=20,b=10))
+        st.plotly_chart(fig2, use_container_width=True)
+    st.markdown("#### Key observations")
+    if not pop.empty:
+        largest = pop.loc[pop["Population"].idxmax()]
+        smallest = pop.loc[pop["Population"].idxmin()]
+        st.write(f"- **{largest['County']}** has the largest listed population ({fmt(largest['Population'])}); **{smallest['County']}** has the smallest ({fmt(smallest['Population'])}).")
+    if not edu.empty:
+        primary_lead = edu.loc[edu["Primary Schools"].idxmax()]
+        st.write(f"- **{primary_lead['County']}** has the highest listed number of primary schools ({fmt(primary_lead['Primary Schools'])}).")
+    st.warning("These are descriptive comparisons of the values currently stored in this project, not evidence of service quality, coverage, access or current operating status.")
 
-    st.markdown(
-        """
-        **Warrap State Integrated Data Analytics**
+with tab_population:
+    st.subheader("Population by county")
+    st.write("The six county values sum to **1,696,671** in the source table. This is consistent with the rounded headline of about 1.7 million, but the source year and projection method still need documentation.")
+    if not pop.empty:
+        col1,col2 = st.columns(2)
+        with col1:
+            fig = px.bar(pop, x="County", y="Population", color="County", text="Population", template="plotly_white")
+            fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
+            fig.update_layout(showlegend=False, height=420)
+            st.plotly_chart(fig, use_container_width=True)
+        with col2:
+            fig = px.pie(pop, names="County", values="Population", hole=.48, template="plotly_white")
+            fig.update_layout(height=420, legend_title="County")
+            st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(pop.sort_values("Population", ascending=False), use_container_width=True, hide_index=True)
+        csv_download(pop, "⬇️ Download population data", "warrap_population.csv")
+    else:
+        st.info("Select at least one county in the sidebar.")
 
-        Explore population, healthcare, education,
-        livestock, agriculture, climate and county-level
-        information.
-        """
-    )
+with tab_education:
+    st.subheader("Education infrastructure")
+    if not edu.empty:
+        x1,x2,x3,x4 = st.columns(4)
+        x1.metric("Primary schools", fmt(edu["Primary Schools"].sum()))
+        x2.metric("Secondary schools", fmt(edu["Secondary Schools"].sum()))
+        x3.metric("CEC centres", fmt(edu["CEC Centers"].sum()))
+        x4.metric("TVET centres", fmt(edu["TVET Centers"].sum()))
+        long = edu.melt(id_vars="County", var_name="Institution type", value_name="Count")
+        fig = px.bar(long, x="County", y="Count", color="Institution type", barmode="group",
+                     template="plotly_white", text_auto=True)
+        fig.update_layout(height=480, xaxis_title="", yaxis_title="Number listed")
+        st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(edu, use_container_width=True, hide_index=True)
+        csv_download(edu, "⬇️ Download education data", "warrap_education.csv")
+    else:
+        st.info("Select at least one county in the sidebar.")
+    st.caption("CEC and TVET totals reflect the current six-row county table. They should be checked against the latest Ministry of General Education and Instruction register.")
 
-    st.markdown("---")
+with tab_health:
+    st.subheader("Primary healthcare infrastructure")
+    st.info("The project’s facility inventory lists 23 PHCCs and 85 PHCUs (108 in total). The county distribution below is counted from the names in that inventory.")
+    if not health.empty:
+        x1,x2,x3 = st.columns(3)
+        x1.metric("PHCCs", fmt(health["PHCCs"].sum()))
+        x2.metric("PHCUs", fmt(health["PHCUs"].sum()))
+        x3.metric("Total listed facilities", fmt(health["PHCCs"].sum()+health["PHCUs"].sum()))
+        hlong = health.melt(id_vars="County", var_name="Facility type", value_name="Count")
+        fig = px.bar(hlong, x="County", y="Count", color="Facility type", barmode="stack",
+                     text="Count", template="plotly_white")
+        fig.update_layout(height=440, xaxis_title="", yaxis_title="Facilities listed")
+        st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(health, use_container_width=True, hide_index=True)
+        csv_download(health, "⬇️ Download healthcare summary", "warrap_health_facilities_summary.csv")
+    else:
+        st.info("Select at least one county in the sidebar.")
+    st.markdown("#### Referral hospital directory (as supplied)")
+    referrals = REFERRALS[REFERRALS["County"].isin(selected_counties)]
+    st.dataframe(referrals, use_container_width=True, hide_index=True)
+    st.caption("Listing a facility does not confirm that it is open, staffed, supplied or accessible. Confirm functionality with the State Ministry of Health / HMIS before operational decisions.")
 
-    if st.button(
-        "🚪 Logout",
-        use_container_width=True
-    ):
-
-        st.session_state.logged_in = False
-        st.session_state.username = ""
-
-        st.rerun()
-
-
-# ============================================================
-# RUN ORIGINAL DASHBOARD WITHOUT MODIFYING dashboard.py
-# ============================================================
-
-def remove_page_config_from_source(source):
-
-    """
-    Removes only st.set_page_config() from the code
-    while executing it.
-
-    The original dashboard.py file itself is NOT changed.
-    """
-
-    tree = ast.parse(source)
-
-    new_body = []
-
-    for node in tree.body:
-
-        if (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Call)
-        ):
-
-            function = node.value.func
-
-            if (
-                isinstance(function, ast.Attribute)
-                and isinstance(function.value, ast.Name)
-                and function.value.id == "st"
-                and function.attr == "set_page_config"
-            ):
-
-                continue
-
-        new_body.append(node)
-
-    tree.body = new_body
-
-    ast.fix_missing_locations(tree)
-
-    return compile(
-        tree,
-        "dashboard.py",
-        "exec"
-    )
-
-
-def run_original_dashboard():
-
-    dashboard_path = BASE_DIR / "dashboard.py"
-
-    if not dashboard_path.exists():
-
-        st.error(
-            "dashboard.py was not found. "
-            "Please make sure your original dashboard code "
-            "is saved as dashboard.py in the same repository."
-        )
-
-        st.stop()
-
-    source = dashboard_path.read_text(
-        encoding="utf-8"
-    )
-
-    compiled_code = remove_page_config_from_source(
-        source
-    )
-
-    dashboard_namespace = {
-        "__name__": "__dashboard__"
+with tab_explorer:
+    st.subheader("Download and inspect the underlying tables")
+    datasets = {
+        "Population": POPULATION,
+        "Education": EDUCATION,
+        "Healthcare summary": HEALTH,
+        "Referral hospitals": REFERRALS,
     }
-
-    exec(
-        compiled_code,
-        dashboard_namespace
-    )
-
-    return dashboard_namespace
-
-
-# ============================================================
-# RUN DASHBOARD
-# ============================================================
-
-dashboard_data = run_original_dashboard()
-
-
-# ============================================================
-# PDF REPORT GENERATOR
-# ============================================================
-
-def dataframe_to_longtable(
-    dataframe,
-    title,
-    max_rows=None
-):
-
-    if dataframe is None:
-        return []
-
-    df = dataframe.copy()
-
-    if max_rows is not None:
-        df = df.head(max_rows)
-
-    df = df.fillna("")
-
-    data = [list(df.columns)]
-
-    for row in df.astype(str).values.tolist():
-        data.append(row)
-
-    elements = []
-
-    elements.append(
-        Paragraph(
-            title,
-            ParagraphStyle(
-                "SectionTitle",
-                fontSize=13,
-                leading=16,
-                spaceAfter=8
-            )
-        )
-    )
-
-    table = LongTable(
-        data,
-        repeatRows=1,
-        splitByRow=1
-    )
-
-    table.setStyle(
-        TableStyle([
-            (
-                "BACKGROUND",
-                (0, 0),
-                (-1, 0),
-                colors.HexColor("#1f4e79")
-            ),
-            (
-                "TEXTCOLOR",
-                (0, 0),
-                (-1, 0),
-                colors.white
-            ),
-            (
-                "FONTNAME",
-                (0, 0),
-                (-1, 0),
-                "Helvetica-Bold"
-            ),
-            (
-                "FONTSIZE",
-                (0, 0),
-                (-1, -1),
-                7
-            ),
-            (
-                "GRID",
-                (0, 0),
-                (-1, -1),
-                0.4,
-                colors.grey
-            ),
-            (
-                "VALIGN",
-                (0, 0),
-                (-1, -1),
-                "TOP"
-            ),
-            (
-                "ROWBACKGROUNDS",
-                (0, 1),
-                (-1, -1),
-                [
-                    colors.white,
-                    colors.HexColor("#f3f6f9")
-                ]
-            ),
-        ])
-    )
-
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    return elements
-
-
-def create_pdf_report(username, data):
-
-    buffer = BytesIO()
-
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=landscape(A4),
-        rightMargin=30,
-        leftMargin=30,
-        topMargin=35,
-        bottomMargin=35
-    )
-
-    styles = getSampleStyleSheet()
-
-    title_style = ParagraphStyle(
-        "ReportTitle",
-        parent=styles["Title"],
-        fontSize=22,
-        alignment=TA_CENTER,
-        textColor=colors.HexColor("#1f4e79"),
-        spaceAfter=10
-    )
-
-    subtitle_style = ParagraphStyle(
-        "Subtitle",
-        parent=styles["Normal"],
-        fontSize=11,
-        alignment=TA_CENTER,
-        spaceAfter=20
-    )
-
-    heading_style = ParagraphStyle(
-        "Heading",
-        parent=styles["Heading2"],
-        fontSize=15,
-        textColor=colors.HexColor("#1f4e79"),
-        spaceBefore=10,
-        spaceAfter=8
-    )
-
-    body_style = ParagraphStyle(
-        "Body",
-        parent=styles["BodyText"],
-        fontSize=9,
-        leading=13
-    )
-
-    story = []
-
-    # --------------------------------------------------------
-    # COVER
-    # --------------------------------------------------------
-
-    story.append(
-        Spacer(1, 60)
-    )
-
-    story.append(
-        Paragraph(
-            "WARRAP STATE",
-            title_style
-        )
-    )
-
-    story.append(
-        Paragraph(
-            "Integrated Data Analytics Dashboard",
-            title_style
-        )
-    )
-
-    story.append(
-        Paragraph(
-            "Comprehensive Data Report",
-            subtitle_style
-        )
-    )
-
-    story.append(
-        Paragraph(
-            f"Generated for: {username}",
-            body_style
-        )
-    )
-
-    story.append(
-        Paragraph(
-            f"Generated on: "
-            f"{datetime.now().strftime('%d %B %Y, %H:%M')}",
-            body_style
-        )
-    )
-
-    story.append(
-        Spacer(1, 30)
-    )
-
-    story.append(
-        Paragraph(
-            "This report summarizes the information presented "
-            "in the Warrap State Integrated Data Analytics Dashboard.",
-            body_style
-        )
-    )
-
-    story.append(
-        PageBreak()
-    )
-
-    # --------------------------------------------------------
-    # DATA TABLES
-    # --------------------------------------------------------
-
-    sections = [
-        (
-            "population_df",
-            "Population by County"
-        ),
-        (
-            "hospital_df",
-            "Healthcare Facilities by County"
-        ),
-        (
-            "referral_hospitals_df",
-            "Referral Hospital Directory"
-        ),
-        (
-            "facility_df",
-            "Healthcare Facility Directory"
-        ),
-        (
-            "education_df",
-            "Education Infrastructure"
-        ),
-        (
-            "livestock_df",
-            "Livestock and Economic Importance"
-        ),
-        (
-            "crop_df",
-            "Agricultural Crop Production Index"
-        ),
-        (
-            "climate_df",
-            "Climate Impact Indicators"
-        ),
-        (
-            "county_df",
-            "County Economic Overview"
-        )
-    ]
-
-    for variable_name, title in sections:
-
-        dataframe = data.get(variable_name)
-
-        if dataframe is not None:
-
-            story.extend(
-                dataframe_to_longtable(
-                    dataframe,
-                    title
-                )
-            )
-
-    # --------------------------------------------------------
-    # DATA SOURCES
-    # --------------------------------------------------------
-
-    story.append(
-        PageBreak()
-    )
-
-    story.append(
-        Paragraph(
-            "Data Sources and Methodology",
-            heading_style
-        )
-    )
-
-    story.append(
-        Paragraph(
-            """
-            The dashboard integrates information from relevant
-            government, statistical, health, education,
-            humanitarian and regional sources. The dashboard
-            is designed to support integrated analysis of
-            population, healthcare, education, agriculture,
-            livestock, climate and county-level development
-            indicators.
-            """,
-            body_style
-        )
-    )
-
-    story.append(Spacer(1, 15))
-
-    sources = [
-        ["Source", "Description"],
-        [
-            "Warrap State Government",
-            "State-level administrative and development information"
-        ],
-        [
-            "National Bureau of Statistics",
-            "Population projections and statistical information"
-        ],
-        [
-            "Ministry of Health",
-            "Healthcare infrastructure information"
-        ],
-        [
-            "Education Sector Updates",
-            "Education infrastructure and school information"
-        ],
-        [
-            "Humanitarian and Regional Assessments",
-            "Agriculture, livestock and climate-related information"
-        ]
-    ]
-
-    source_table = Table(
-        sources,
-        repeatRows=1,
-        colWidths=[2.5 * inch, 7 * inch]
-    )
-
-    source_table.setStyle(
-        TableStyle([
-            (
-                "BACKGROUND",
-                (0, 0),
-                (-1, 0),
-                colors.HexColor("#1f4e79")
-            ),
-            (
-                "TEXTCOLOR",
-                (0, 0),
-                (-1, 0),
-                colors.white
-            ),
-            (
-                "FONTNAME",
-                (0, 0),
-                (-1, 0),
-                "Helvetica-Bold"
-            ),
-            (
-                "GRID",
-                (0, 0),
-                (-1, -1),
-                0.4,
-                colors.grey
-            ),
-            (
-                "FONTSIZE",
-                (0, 0),
-                (-1, -1),
-                8
-            ),
-            (
-                "VALIGN",
-                (0, 0),
-                (-1, -1),
-                "TOP"
-            )
-        ])
-    )
-
-    story.append(source_table)
-
-    story.append(Spacer(1, 20))
-
-    story.append(
-        Paragraph(
-            "End of Report",
-            subtitle_style
-        )
-    )
-
-    # --------------------------------------------------------
-    # PAGE NUMBER
-    # --------------------------------------------------------
-
-    def add_page_number(canvas, document):
-
-        canvas.saveState()
-
-        canvas.setFont(
-            "Helvetica",
-            8
-        )
-
-        canvas.drawRightString(
-            landscape(A4)[0] - 30,
-            18,
-            f"Page {document.page}"
-        )
-
-        canvas.restoreState()
-
-    document.build(
-        story,
-        onFirstPage=add_page_number,
-        onLaterPages=add_page_number
-    )
-
-    buffer.seek(0)
-
-    return buffer.getvalue()
-
-
-# ============================================================
-# PDF DOWNLOAD SECTION
-# ============================================================
-
-st.markdown("---")
-
-st.markdown(
-    """
-    <div class="app-header">
-        <h2>📄 Download Dashboard Report</h2>
-        <p>Generate a professional PDF version of the dashboard data.</p>
-    </div>
-    """,
-    unsafe_allow_html=True
-)
-
-try:
-
-    pdf_file = create_pdf_report(
-        st.session_state.username,
-        dashboard_data
-    )
-
-    st.download_button(
-        label="📥 Download Complete Dashboard PDF",
-        data=pdf_file,
-        file_name=(
-            "Warrap_State_Integrated_Analytics_Report.pdf"
-        ),
-        mime="application/pdf",
-        use_container_width=True
-    )
-
-    st.success(
-        "Your PDF report is ready."
-    )
-
-except Exception as error:
-
-    st.warning(
-        "The dashboard is working, but the PDF report "
-        f"could not be generated: {error}"
-    )
+    choice = st.selectbox("Choose a dataset", list(datasets))
+    chosen = datasets[choice]
+    st.dataframe(chosen, use_container_width=True, hide_index=True)
+    csv_download(chosen, f"⬇️ Download {choice.lower()} CSV", f"warrap_{choice.lower().replace(' ','_')}.csv")
+    st.divider()
+    st.markdown("#### Upload a revised population CSV for a temporary analysis")
+    st.caption("Expected columns: County, Population. Uploaded data are used only in this browser session and are not saved back to GitHub.")
+    upload = st.file_uploader("Upload population CSV", type=["csv"], key="population_upload")
+    if upload is not None:
+        try:
+            incoming = pd.read_csv(upload)
+            ok, message = validate_population(incoming)
+            if not ok:
+                st.error(message)
+            else:
+                incoming["County"] = incoming["County"].astype(str).str.strip()
+                incoming = incoming[incoming["County"].isin(COUNTIES)]
+                st.success(f"Loaded {len(incoming)} county rows for this session.")
+                st.metric("Uploaded population total", fmt(incoming["Population"].sum()))
+                fig = px.bar(incoming, x="County", y="Population", color="County", text="Population", template="plotly_white")
+                st.plotly_chart(fig, use_container_width=True)
+                csv_download(incoming, "⬇️ Download validated upload", "validated_population_upload.csv")
+        except Exception as exc:
+            st.error(f"Could not read this CSV: {exc}")
+
+with tab_method:
+    st.subheader("Data dictionary, provenance and limitations")
+    st.markdown("""
+**Geographic scope:** Warrap State, represented here by six counties: Gogrial East, Gogrial West, Tonj East, Tonj North, Tonj South and Twic.
+
+**Population:** County figures are retained from the project’s original table. Their sum is 1,696,671, which rounds to approximately 1.7 million. The source year, projection vintage and county allocation method are not recorded in the repository; therefore the figures are not labelled as a current census count.
+
+**Education:** Counts are retained from the original county table: primary schools, secondary schools, CEC centres and TVET centres. No reporting date or official register link is attached to these rows.
+
+**Healthcare:** The PHCC/PHCU county totals are based on the project’s facility directory (23 PHCCs and 85 PHCUs). A directory entry is not proof of current functionality. Referral hospital names and locations are reproduced from the supplied project data and require confirmation.
+
+**Agriculture, livestock and climate:** The previous version displayed an estimated cattle population and numeric crop/climate “indices” without a traceable source, year, unit or calculation. Those unsupported numbers have been removed rather than presented as facts. Add validated datasets before publishing these modules.
+
+**Interpretation:** This dashboard is descriptive. It does not establish causation, service coverage, facility readiness, school enrolment, crop yields, food security or climate risk. Do not use it as the sole basis for funding, health or emergency decisions.
+""")
+    st.markdown("#### Data quality checks")
+    checks = pd.DataFrame([
+        ["Population total", fmt(POPULATION["Population"].sum()), "County values sum to 1,696,671."],
+        ["Primary schools", fmt(EDUCATION["Primary Schools"].sum()), "Matches the previously stated total of 1,286."],
+        ["Secondary schools", fmt(EDUCATION["Secondary Schools"].sum()), "Matches the previously stated total of 86."],
+        ["PHCC inventory", fmt(HEALTH["PHCCs"].sum()), "County summary adds to 23."],
+        ["PHCU inventory", fmt(HEALTH["PHCUs"].sum()), "County summary adds to 85."],
+        ["All primary facilities", fmt(HEALTH["PHCCs"].sum()+HEALTH["PHCUs"].sum()), "23 + 85 = 108."],
+    ], columns=["Check", "Computed value", "Validation"])
+    st.dataframe(checks, use_container_width=True, hide_index=True)
+    csv_download(checks, "⬇️ Download data quality checks", "warrap_data_quality_checks.csv")
+
+st.divider()
+st.markdown("**Warrap State Integrated Data Observatory** · Built with Streamlit, Pandas and Plotly")
+st.caption("For research and planning support. Verify source documents, reporting periods and operational status before making decisions.")
