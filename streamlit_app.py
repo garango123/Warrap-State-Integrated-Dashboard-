@@ -76,7 +76,7 @@ def make_pdf_report(population, education, health, indicators=None):
         Paragraph("Population", styles["Heading2"]),
     ]
     rows = [["County", "Population"]] + [[str(x.County), f"{int(x.Population):,}"] for x in population.itertuples()]
-    rows.append(["TOTAL", f"{int(population["Population"].sum()):,}"])
+    rows.append(["TOTAL", f"{int(population['Population'].sum()):,}"])
     table = Table(rows, repeatRows=1, colWidths=[250, 180])
     table.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#176b87")),
