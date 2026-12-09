@@ -161,7 +161,7 @@ facility_total = int(health["PHCCs"].sum() + health["PHCUs"].sum())
 population_total = int(pop["Population"].sum())
 
 tab_overview, tab_population, tab_education, tab_health, tab_explorer, tab_manager, tab_method = st.tabs([
-    "🏠 Overview", "👥 Population", "🎓 Education", "🏥 Healthcare", "🧭 Data explorer", "ℹ️ Methodology"
+    "🏠 Overview", "👥 Population", "🎓 Education", "🏥 Healthcare", "🧭 Data explorer", "📥 Data manager", "ℹ️ Methodology"
 ])
 
 with tab_overview:
