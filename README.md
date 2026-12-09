@@ -24,3 +24,24 @@ The repository does not yet contain complete source documents or reporting dates
 
 ## Deployment
 Configure the Streamlit Community Cloud app to use `streamlit_app.py` as its main file. The dashboard is public-facing and does not require user accounts. Uploaded CSV data are session-only and are not persisted to GitHub or a database.
+
+
+## Phase 2: verified indicator ingestion and reporting
+
+The **Data manager** tab accepts a county-level CSV with these columns:
+
+`County, Indicator, Value, Unit, Reporting Period, Source, Source URL`
+
+A blank template is available at `data/templates/warrap_indicator_template.csv` and from inside the dashboard. Rows are checked for recognised county names, numeric values and required source metadata. Valid rows can be charted, inspected and downloaded. The upload remains in the active Streamlit session; it is not written to GitHub or shared with other users.
+
+The dashboard also generates a downloadable PDF snapshot using the active county filters. It includes population, education and healthcare summary tables and, when uploaded, a limited table of verified indicators.
+
+### Recommended data governance before public release
+1. Record the responsible institution and a named data steward for each dataset.
+2. Keep the original source file and source URL, collection date, reporting period, unit and definition.
+3. Review county spellings, duplicates, missing values and outliers before publishing.
+4. Add a version number and approval date when a dataset is accepted.
+5. Do not upload personal, patient-identifiable or otherwise confidential records.
+
+### Mapping and additional sector modules
+A county map and agriculture, livestock, nutrition, food-security and climate dashboards should only be populated after reliable boundary files and documented datasets are obtained. The current app intentionally avoids fabricating coordinates or indicator values.
